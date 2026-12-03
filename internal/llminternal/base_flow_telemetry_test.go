@@ -36,10 +36,14 @@ import (
 	"golang.org/x/oauth2"
 	"google.golang.org/genai"
 
+	"google.golang.org/adk/v2/agent"
 	icontext "google.golang.org/adk/v2/internal/context"
 	"google.golang.org/adk/v2/internal/telemetry"
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/adk/v2/model/anthropicmodel"
+	"google.golang.org/adk/v2/tool"
+	"google.golang.org/adk/v2/tool/functiontool"
+	"google.golang.org/adk/v2/tool/toolconfirmation"
 )
 
 type mockModelForTest struct {
@@ -503,6 +507,94 @@ func TestGenerateContentProviderFollowsAnthropicBackend(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Errorf("gen_ai.provider.name = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A call that pauses for human confirmation is not a failure, so its
+// execute_tool span keeps status Unset and carries no error.type. A call the
+// human rejected is a failure, recorded under a stable error.type rather than
+// the Go type name of the sentinel error.
+func TestExecuteToolSpanForToolConfirmation(t *testing.T) {
+	deleteFile, err := functiontool.New(functiontool.Config{
+		Name:                "delete_file",
+		Description:         "deletes a file",
+		RequireConfirmation: true,
+	}, func(agent.Context, struct{}) (struct{}, error) {
+		return struct{}{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name          string
+		confirmation  *toolconfirmation.ToolConfirmation
+		wantStatus    codes.Code
+		wantErrorType string
+	}{
+		{
+			name:       "paused for confirmation",
+			wantStatus: codes.Unset,
+		},
+		{
+			name:          "rejected",
+			confirmation:  &toolconfirmation.ToolConfirmation{Confirmed: false},
+			wantStatus:    codes.Error,
+			wantErrorType: telemetry.ErrorTypeToolConfirmationRejected,
+		},
+		{
+			name:         "confirmed",
+			confirmation: &toolconfirmation.ToolConfirmation{Confirmed: true},
+			wantStatus:   codes.Unset,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setupTestTracer(t)
+			resp := &model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{
+				{FunctionCall: &genai.FunctionCall{ID: "call_1", Name: "delete_file", Args: map[string]any{}}},
+			}}}
+			var confirmations map[string]*toolconfirmation.ToolConfirmation
+			if tc.confirmation != nil {
+				confirmations = map[string]*toolconfirmation.ToolConfirmation{"call_1": tc.confirmation}
+			}
+			invCtx := icontext.NewInvocationContext(t.Context(), icontext.InvocationContextParams{
+				InvocationID: "inv_1",
+				Agent:        &mockAgent{name: "agent_1"},
+			})
+
+			if _, err := (&Flow{}).handleFunctionCalls(invCtx, map[string]tool.Tool{"delete_file": deleteFile}, resp, confirmations, nil); err != nil {
+				t.Fatalf("handleFunctionCalls() error = %v", err)
+			}
+
+			var span *tracetest.SpanStub
+			for _, s := range testExporter.GetSpans() {
+				if s.Name == "execute_tool delete_file" {
+					span = &s
+				}
+			}
+			if span == nil {
+				t.Fatal("no execute_tool delete_file span recorded")
+			}
+			if span.Status.Code != tc.wantStatus {
+				t.Errorf("span status = %v, want %v", span.Status.Code, tc.wantStatus)
+			}
+			var gotErrorType string
+			for _, attr := range span.Attributes {
+				if attr.Key == semconv.ErrorTypeKey {
+					gotErrorType = attr.Value.AsString()
+				}
+			}
+			if gotErrorType != tc.wantErrorType {
+				t.Errorf("error.type = %q, want %q", gotErrorType, tc.wantErrorType)
+			}
+			if tc.wantStatus == codes.Unset {
+				for _, ev := range span.Events {
+					if ev.Name == "exception" {
+						t.Errorf("span has an exception event: %v", ev.Attributes)
+					}
+				}
 			}
 		})
 	}

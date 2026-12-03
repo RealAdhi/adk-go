@@ -1787,10 +1787,22 @@ func (f *Flow) handleFunctionCalls(ctx agent.InvocationContext, toolsDict map[st
 					toolErr = errors.New(errStr)
 				}
 			}
+			var toolErrType string
+			if toolErr != nil {
+				if _, paused := ev.Actions.RequestedToolConfirmations[fnCall.ID]; paused {
+					// Waiting for a human to approve the call is control flow,
+					// not a failure, as in adk-python, where a call that
+					// requests a confirmation reports no error type.
+					toolErr = nil
+				} else if confirmation != nil && !confirmation.Confirmed {
+					toolErrType = telemetry.ErrorTypeToolConfirmationRejected
+				}
+			}
 			telemetry.TraceToolResult(span, telemetry.TraceToolResultParams{
 				Description:   traceTool.Description(),
 				ResponseEvent: ev,
 				Error:         toolErr,
+				ErrorType:     toolErrType,
 			})
 
 			fnResponseEvents[i] = ev

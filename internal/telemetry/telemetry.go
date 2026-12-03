@@ -294,7 +294,14 @@ type TraceToolResultParams struct {
 	Description   string
 	ResponseEvent *session.Event
 	Error         error
+	// ErrorType, when set, is the error.type recorded for Error in place of
+	// the one derived from its Go type. It has no effect when Error is nil.
+	ErrorType string
 }
+
+// ErrorTypeToolConfirmationRejected is the error.type of a tool call that a
+// human rejected when asked to confirm it.
+const ErrorTypeToolConfirmationRejected = "tool_confirmation_rejected"
 
 // TraceToolResult records the tool execution events.
 func TraceToolResult(span trace.Span, params TraceToolResultParams) {
@@ -304,6 +311,9 @@ func TraceToolResult(span trace.Span, params TraceToolResultParams) {
 		return
 	}
 	RecordError(span, params.Error)
+	if params.Error != nil && params.ErrorType != "" && !useLegacySchema() {
+		span.SetAttributes(semconv.ErrorTypeKey.String(params.ErrorType))
+	}
 
 	attributes := []attribute.KeyValue{
 		semconv.GenAIOperationNameKey.String(executeToolName),
