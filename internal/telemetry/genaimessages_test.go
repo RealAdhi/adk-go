@@ -396,29 +396,55 @@ func TestResponseContentAttributes_LegacySkipsStreamingChunks(t *testing.T) {
 	}
 }
 
-// TestResponseContentAttributes_OneMessagePerResponse checks that a streamed
-// turn is every chunk, each finish_reason as the model reported it.
-func TestResponseContentAttributes_OneMessagePerResponse(t *testing.T) {
+// TestResponseContentAttributes_OneMessagePerStream checks that the chunks of
+// a streamed response are recorded as one output message, with the parts of
+// every chunk in order and the finish reason the model reported.
+func TestResponseContentAttributes_OneMessagePerStream(t *testing.T) {
 	captureContent(t)
 
-	partial := &model.LLMResponse{
-		Content: &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{Text: "It is "}}},
-		Partial: true,
+	text := func(s string) *genai.Content {
+		return &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{Text: s}}}
 	}
-	last := &model.LLMResponse{
-		Content:      &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{Text: "rainy."}}},
-		FinishReason: genai.FinishReasonStop,
-		Partial:      true,
+	tests := []struct {
+		name      string
+		responses []*model.LLMResponse
+		want      string
+	}{
+		{
+			name: "finish reason on the last chunk",
+			responses: []*model.LLMResponse{
+				{Content: text("RE")},
+				{Content: text("JECT")},
+				{Content: text("ED"), FinishReason: genai.FinishReasonStop},
+			},
+			want: `[{"role":"assistant","parts":[` +
+				`{"type":"text","content":"RE"},{"type":"text","content":"JECT"},{"type":"text","content":"ED"}` +
+				`],"finish_reason":"stop"}]`,
+		},
+		{
+			name: "finish reason on a chunk without content",
+			responses: []*model.LLMResponse{
+				{Content: text("It is "), Partial: true},
+				{Content: text("rainy."), Partial: true},
+				{FinishReason: genai.FinishReasonMaxTokens},
+			},
+			want: `[{"role":"assistant","parts":[` +
+				`{"type":"text","content":"It is "},{"type":"text","content":"rainy."}` +
+				`],"finish_reason":"length"}]`,
+		},
 	}
-	result := generateContentResult{Response: last, Responses: []*model.LLMResponse{partial, last}}
-	got, ok := attrJSON(spanContentAttributes(responseContent(result)), genAIOutputMessages)
-	if !ok {
-		t.Fatal("gen_ai.output.messages was not set")
-	}
-	want := `[{"role":"assistant","parts":[{"type":"text","content":"It is "}],"finish_reason":""},` +
-		`{"role":"assistant","parts":[{"type":"text","content":"rainy."}],"finish_reason":"stop"}]`
-	if diff := jsonDiff(t, want, got); diff != "" {
-		t.Errorf("gen_ai.output.messages mismatch (-want +got):\n%s", diff)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			result := generateContentResult{Response: tc.responses[len(tc.responses)-1], Responses: tc.responses}
+			got, ok := attrJSON(spanContentAttributes(responseContent(result)), genAIOutputMessages)
+			if !ok {
+				t.Fatal("gen_ai.output.messages was not set")
+			}
+			validateMessages(t, got, true)
+			if diff := jsonDiff(t, tc.want, got); diff != "" {
+				t.Errorf("gen_ai.output.messages mismatch (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 

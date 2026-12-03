@@ -269,8 +269,12 @@ func requestContent(req *model.LLMRequest) []contentAttr {
 
 // responseContent is the output of a call, which callers gate on content
 // capture. The legacy schema records the final response and skips partial
-// ones. Otherwise every response is one message, as adk-python and
-// opentelemetry-instrumentation-google-genai report a stream.
+// ones. Otherwise the responses of a call are the chunks of one model
+// response, so they make one output message: the parts of every chunk in
+// order, and the finish reason the model reported last. Parts are appended
+// rather than their text joined, as in adk-python's
+// set_operation_details_attributes_from_response, since a thought part and an
+// answer part differ only by their type.
 func responseContent(r generateContentResult) []contentAttr {
 	if useLegacySchema() {
 		if r.Response == nil || r.Response.Partial {
@@ -278,14 +282,22 @@ func responseContent(r generateContentResult) []contentAttr {
 		}
 		return []contentAttr{{genAIOutputMessages, messageList{outputMessage(r.Response, schemaFinishReason(r.Response, r.Error))}}}
 	}
-	var msgs messageList
-	for _, resp := range r.responses() {
-		msgs = append(msgs, outputMessage(resp, reportedFinishReason(resp, nil)))
-	}
-	if len(msgs) == 0 {
+	responses := r.responses()
+	if len(responses) == 0 {
 		return nil
 	}
-	return []contentAttr{{genAIOutputMessages, msgs}}
+	parts := partList{}
+	finishReason := ""
+	for _, resp := range responses {
+		if resp.Content != nil {
+			parts = append(parts, semconvParts(resp.Content.Parts)...)
+		}
+		if reason := reportedFinishReason(resp, nil); reason != "" {
+			finishReason = reason
+		}
+	}
+	msg := chatMessage{Role: roleAssistant, Parts: parts, FinishReason: &finishReason}
+	return []contentAttr{{genAIOutputMessages, messageList{msg}}}
 }
 
 // outputMessage is resp as an output message. A candidate suppressed by a

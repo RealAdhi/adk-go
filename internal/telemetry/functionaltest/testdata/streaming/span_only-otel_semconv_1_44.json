@@ -38,18 +38,12 @@
               "gen_ai.operation.name": "generate_content",
               "gen_ai.output.messages": [
                 {
-                  "finish_reason": "",
+                  "finish_reason": "stop",
                   "parts": [
                     {
                       "content": "text ",
                       "type": "text"
-                    }
-                  ],
-                  "role": "assistant"
-                },
-                {
-                  "finish_reason": "stop",
-                  "parts": [
+                    },
                     {
                       "content": "response",
                       "type": "text"
